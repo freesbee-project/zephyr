@@ -276,7 +276,8 @@ static enum ieee802154_hw_caps esp32_get_capabilities(const struct device *dev)
 /* override weak function in components/ieee802154/esp_ieee802154.c of ESP-IDF */
 void IRAM_ATTR esp_ieee802154_cca_done(bool channel_free)
 {
-	esp32_data.channel_free = channel_free;
+	/* The HAL passes its "CCA busy" flag here, despite the parameter name. */
+	esp32_data.channel_free = !channel_free;
 	k_sem_give(&esp32_data.cca_wait);
 }
 
@@ -781,6 +782,10 @@ static const struct ieee802154_radio_api esp32_radio_api = {
 #define L2 OPENTHREAD_L2
 #define L2_CTX_TYPE NET_L2_GET_CTX_TYPE(OPENTHREAD_L2)
 #define MTU 1280
+#elif defined(CONFIG_NET_L2_CUSTOM_IEEE802154)
+#define L2 CUSTOM_IEEE802154_L2
+#define L2_CTX_TYPE NET_L2_GET_CTX_TYPE(CUSTOM_IEEE802154_L2)
+#define MTU CONFIG_NET_L2_CUSTOM_IEEE802154_MTU
 #endif
 
 /* clang-format off */
