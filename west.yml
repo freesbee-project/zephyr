@@ -424,6 +424,10 @@ manifest:
     - name: zephyr-xenlib
       revision: 8b13d0b709314b7de6cb5877c286d52e71095cc8
       path: modules/lib/zephyr-xenlib
+    - name: freesbee-zigbee
+      url: https://github.com/freesbee-project/zephyr-zigbee
+      revision: main
+      path: modules/lib/freesbee-zigbee
   # zephyr-keep-sorted-stop
 
   self:
