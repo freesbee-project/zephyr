@@ -6,6 +6,7 @@ menuconfig IEEE802154_TELINK_TLSR8269
 	default y
 	depends on DT_HAS_TELINK_TLSR8269_ZB_ENABLED
 	select IEEE802154_HAS_RX_POLLED
+	select IEEE802154_ACK_FP_UNKNOWN
 	help
 	  Enable the IEEE 802.15.4 RF driver for the Telink TLSR8269 (2.4 GHz
 	  O-QPSK, 250 kbit/s). ACK, frame filtering and CCA are not implemented.

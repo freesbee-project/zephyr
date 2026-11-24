@@ -14,6 +14,14 @@ menuconfig IEEE802154
 
 if IEEE802154
 
+config IEEE802154_ACK_FP_UNKNOWN
+	bool
+	help
+	  The driver does not pass the Frame Pending bit of a received ACK to
+	  ieee802154_handle_ack(), so a consumer that runs its own MAC cannot
+	  tell from it whether the peer holds data for it. Selected by the
+	  drivers concerned.
+
 config IEEE802154_HAS_RX_POLLED
 	bool
 	help
