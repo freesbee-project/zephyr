@@ -1500,6 +1500,18 @@ static inline int ieee802154_attr_get_channel_page_and_range(
  * receiver to be disabled immediately until the configured reception time has
  * arrived.
  */
+#ifdef CONFIG_IEEE802154_RX_POLLED
+/**
+ * @brief Function a polled driver calls for every queued received frame.
+ *
+ * It runs in interrupt context and must only wake the thread that calls
+ * ieee802154_rx_service().
+ *
+ * @param dev IEEE 802.15.4 device that queued the frame.
+ */
+typedef void (*ieee802154_rx_notify_t)(const struct device *dev);
+#endif
+
 struct ieee802154_radio_api {
 	/**
 	 * @brief network interface API
@@ -1929,12 +1941,65 @@ struct ieee802154_radio_api {
 	int (*attr_get)(const struct device *dev,
 			enum ieee802154_attr attr,
 			struct ieee802154_attr_value *value);
+
+#ifdef CONFIG_IEEE802154_RX_POLLED
+	/**
+	 * @brief Set the function called for every queued received frame.
+	 *
+	 * @note Only available with @kconfig{CONFIG_IEEE802154_RX_POLLED}.
+	 *
+	 * @param dev IEEE 802.15.4 device
+	 * @param notify Function to call, or NULL for none.
+	 */
+	void (*rx_notify_set)(const struct device *dev, ieee802154_rx_notify_t notify);
+
+	/**
+	 * @brief Hand the queued received frames to the network stack.
+	 *
+	 * Called from a single thread; does not block.
+	 *
+	 * @note Only available with @kconfig{CONFIG_IEEE802154_RX_POLLED}.
+	 *
+	 * @param dev IEEE 802.15.4 device
+	 */
+	void (*rx_service)(const struct device *dev);
+#endif
 };
 
 /* Make sure that the network interface API is properly setup inside
  * IEEE 802.15.4 driver API struct (it is the first one).
  */
 BUILD_ASSERT(offsetof(struct ieee802154_radio_api, iface_api) == 0);
+
+#ifdef CONFIG_IEEE802154_RX_POLLED
+/**
+ * @brief Set the function a polled driver calls for every queued frame.
+ *
+ * @param dev IEEE 802.15.4 device
+ * @param notify Function to call from interrupt context, or NULL for none.
+ */
+static inline void ieee802154_rx_notify_set(const struct device *dev,
+					    ieee802154_rx_notify_t notify)
+{
+	const struct ieee802154_radio_api *api = (const struct ieee802154_radio_api *)dev->api;
+
+	api->rx_notify_set(dev, notify);
+}
+
+/**
+ * @brief Hand the frames a polled driver queued to the network stack.
+ *
+ * Call it from a single thread; it does not block.
+ *
+ * @param dev IEEE 802.15.4 device
+ */
+static inline void ieee802154_rx_service(const struct device *dev)
+{
+	const struct ieee802154_radio_api *api = (const struct ieee802154_radio_api *)dev->api;
+
+	api->rx_service(dev);
+}
+#endif /* CONFIG_IEEE802154_RX_POLLED */
 
 /** @} */
 

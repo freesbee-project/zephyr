@@ -14,6 +14,22 @@ menuconfig IEEE802154
 
 if IEEE802154
 
+config IEEE802154_HAS_RX_POLLED
+	bool
+	help
+	  The driver can hand received frames over without a thread of its own.
+	  Selected by the drivers concerned.
+
+config IEEE802154_RX_POLLED
+	bool "Receive without a driver thread"
+	depends on IEEE802154_HAS_RX_POLLED
+	help
+	  Do not run a receive thread in the radio driver. The driver then calls
+	  the function set with ieee802154_rx_notify_set() from its interrupt for
+	  every queued frame, and the consumer drains the queue with
+	  ieee802154_rx_service() from a single thread. This saves the stack and
+	  the thread object of the driver on a part with little RAM.
+
 config IEEE802154_NET_IF_NO_AUTO_START
 	bool "IEEE 802.15.4 interface without auto-start"
 	help
