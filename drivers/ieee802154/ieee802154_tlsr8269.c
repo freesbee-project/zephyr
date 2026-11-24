@@ -231,8 +231,13 @@ struct tlsr8269_radio_data {
 
 static struct tlsr8269_radio_data tlsr8269_radio_data_0;
 
+#ifndef CONFIG_IEEE802154_RX_POLLED
 /* Given from the RF interrupt for every queued frame, taken by the RX thread. */
 static K_SEM_DEFINE(tlsr8269_rx_sem, 0, 1);
+#else
+/* Called from the RF interrupt for every queued frame. */
+static ieee802154_rx_notify_t tlsr8269_rx_notify;
+#endif
 
 
 /* Vendor RF_TrxStateSet(): retune to a physical offset (MHz - 2400). */
@@ -496,7 +501,13 @@ static void tlsr8269_rx_handle(struct tlsr8269_radio_data *data)
 
 	tlsr8269_rx_queue_push(data, p, phy_len);
 	tlsr8269_rx_rearm(data);
+#ifndef CONFIG_IEEE802154_RX_POLLED
 	k_sem_give(&tlsr8269_rx_sem);
+#else
+	if (tlsr8269_rx_notify != NULL) {
+		tlsr8269_rx_notify(DEVICE_DT_INST_GET(0));
+	}
+#endif
 }
 
 /*
@@ -557,7 +568,7 @@ static void tlsr8269_rx_deliver(struct tlsr8269_radio_data *data,
 	}
 }
 
-/* Runs only in the RX thread, the single consumer of rx_queue. */
+/* Runs only in one thread, the single consumer of rx_queue. */
 static void tlsr8269_rx_drain(struct tlsr8269_radio_data *data)
 {
 	struct tlsr8269_rx_slot local;
@@ -582,6 +593,7 @@ static void tlsr8269_rx_drain(struct tlsr8269_radio_data *data)
 	}
 }
 
+#ifndef CONFIG_IEEE802154_RX_POLLED
 static void tlsr8269_rx_thread(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -596,6 +608,21 @@ static void tlsr8269_rx_thread(void *p1, void *p2, void *p3)
 
 K_THREAD_DEFINE(tlsr8269_rx, CONFIG_IEEE802154_TLSR8269_RX_STACK_SIZE, tlsr8269_rx_thread, NULL,
 		NULL, NULL, K_PRIO_PREEMPT(CONFIG_IEEE802154_TLSR8269_RX_PRIO), 0, 0);
+#else
+static void tlsr8269_rx_notify_set(const struct device *dev, ieee802154_rx_notify_t notify)
+{
+	ARG_UNUSED(dev);
+
+	tlsr8269_rx_notify = notify;
+}
+
+static void tlsr8269_rx_service(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	tlsr8269_rx_drain(&tlsr8269_radio_data_0);
+}
+#endif
 
 /* Persistent IEEE address from the ieee-addr partition; generated once when erased. */
 static void tlsr8269_ieee_addr_load(uint8_t mac[8])
@@ -838,6 +865,10 @@ static const struct ieee802154_radio_api tlsr8269_radio_api = {
 	.configure = tlsr8269_configure,
 	.ed_scan = tlsr8269_ed_scan,
 	.attr_get = tlsr8269_attr_get,
+#ifdef CONFIG_IEEE802154_RX_POLLED
+	.rx_notify_set = tlsr8269_rx_notify_set,
+	.rx_service = tlsr8269_rx_service,
+#endif
 };
 
 static bool tlsr8269_buf_in_window(const void *buf)
