@@ -35,7 +35,9 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
 #define NATIVE_SIM_SOCKET_FCF_ACK_REQ      BIT(5)
 /* Datagrams handled per worker pass, so that FIFO pressure is reproducible. */
 #define NATIVE_SIM_SOCKET_RX_WORKER_BUDGET 4U
-#define NATIVE_SIM_SOCKET_STATUS_TIMEOUT   K_MSEC(20)
+/* The wait for a STATUS reply after the pump window, and the polling step. */
+#define NATIVE_SIM_SOCKET_STATUS_TIMEOUT_US 20000U
+#define NATIVE_SIM_SOCKET_STATUS_POLL_US    100U
 
 struct native_sim_socket_config {
 	const char *server_host;
@@ -461,32 +463,42 @@ static bool native_sim_socket_try_rx_once(const struct device *dev)
 }
 
 /*
- * Service the socket for up to wait_ms milliseconds. Without the behavioral
- * PHY this returns as soon as a datagram was handled; with it, the delayed
- * worker is serviced for the whole window so that a STATUS reply does not
- * end the wait before queued frames are delivered.
+ * Service the socket until the STATUS reply that gives sem arrives. With the
+ * behavioral PHY the delayed worker is serviced for at least window_ms, so that
+ * a reply does not end the wait before queued frames are delivered.
+ *
+ * The wait is k_busy_wait(): a sleep lasts a system tick or more, and with a
+ * coarse tick the replies and the frames that follow them would be served late.
  */
-static void native_sim_socket_pump_rx(const struct device *dev, int wait_ms)
+static int native_sim_socket_wait_status(const struct device *dev, struct k_sem *sem,
+					 uint32_t window_ms)
 {
-	int remaining = wait_ms;
+	uint32_t total_us = window_ms * USEC_PER_MSEC + NATIVE_SIM_SOCKET_STATUS_TIMEOUT_US;
+	uint32_t window_us = 0U;
+	uint32_t waited_us = 0U;
 
-	while (remaining-- >= 0) {
-		bool handled = false;
+#if defined(CONFIG_IEEE802154_NATIVE_SIM_SOCKET_BEHAVIORAL_PHY)
+	window_us = window_ms * USEC_PER_MSEC;
+#endif
 
+	while (true) {
 		while (native_sim_socket_try_rx_once(dev)) {
-			handled = true;
 		}
 
 #if defined(CONFIG_IEEE802154_NATIVE_SIM_SOCKET_BEHAVIORAL_PHY)
 		native_sim_socket_rx_worker(dev);
-		handled = false;
 #endif
 
-		if ((wait_ms == 0) || handled) {
-			return;
+		if ((waited_us >= window_us) && (k_sem_take(sem, K_NO_WAIT) == 0)) {
+			return 0;
 		}
 
-		k_sleep(K_MSEC(1));
+		if (waited_us >= total_us) {
+			return -ETIMEDOUT;
+		}
+
+		k_busy_wait(NATIVE_SIM_SOCKET_STATUS_POLL_US);
+		waited_us += NATIVE_SIM_SOCKET_STATUS_POLL_US;
 	}
 }
 
@@ -554,8 +566,7 @@ static int native_sim_socket_query_cca(const struct device *dev, bool *busy)
 		return rc;
 	}
 
-	native_sim_socket_pump_rx(dev, 1);
-	if (k_sem_take(&data->status_sem, NATIVE_SIM_SOCKET_STATUS_TIMEOUT) < 0) {
+	if (native_sim_socket_wait_status(dev, &data->status_sem, 1U) < 0) {
 		LOG_WRN("CCA response timeout");
 		return -EIO;
 	}
@@ -673,8 +684,7 @@ static int native_sim_socket_tx(const struct device *dev, enum ieee802154_tx_mod
 				    CONFIG_IEEE802154_NATIVE_SIM_SOCKET_RX_TURNAROUND_US;
 #endif
 
-	native_sim_socket_pump_rx(dev, 5);
-	if (k_sem_take(&data->tx_status_sem, NATIVE_SIM_SOCKET_STATUS_TIMEOUT) < 0) {
+	if (native_sim_socket_wait_status(dev, &data->tx_status_sem, 5U) < 0) {
 		LOG_WRN("TX result timeout");
 		return -EIO;
 	}
