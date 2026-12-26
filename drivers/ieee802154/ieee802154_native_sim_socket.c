@@ -358,12 +358,14 @@ static void native_sim_socket_publish_state(const struct device *dev, enum nss_m
 	}
 }
 
+#if defined(CONFIG_IEEE802154_NATIVE_SIM_SOCKET_BEHAVIORAL_PHY)
 static void native_sim_socket_rx_worker(const struct device *dev)
 {
 	k_mutex_lock(&native_sim_socket_rx_lock, K_FOREVER);
 	native_sim_socket_rx_worker_locked(dev);
 	k_mutex_unlock(&native_sim_socket_rx_lock);
 }
+#endif
 
 static void native_sim_socket_handle_status(struct native_sim_socket_data *data,
 					    const struct nss_medium_msg *msg)
