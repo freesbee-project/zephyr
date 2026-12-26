@@ -79,3 +79,26 @@ int tlsr8258_radio_op_result_errno(const struct tlsr8258_radio_op *op)
 {
 	return op->result_errno;
 }
+
+int tlsr8258_radio_op_ack_wait(const struct tlsr8258_ack_record *record, uint8_t seq,
+			       uint32_t timeout_us, uint32_t step_us, void (*wait)(uint32_t us),
+			       int (*deliver)(void *ctx, const uint8_t *psdu), void *ctx)
+{
+	/* FCF of an ACK frame; bit 4 is Frame Pending. */
+	uint8_t psdu[TLSR8258_ACK_PSDU_LEN] = {0x02u, 0x00u, seq};
+	uint32_t waited_us = 0u;
+
+	while (!record->valid || (record->seq != seq)) {
+		if (waited_us >= timeout_us) {
+			return -ENOMSG;
+		}
+		wait(step_us);
+		waited_us += step_us;
+	}
+
+	if (record->frame_pending) {
+		psdu[0] |= 0x10u;
+	}
+
+	return deliver(ctx, psdu);
+}

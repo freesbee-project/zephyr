@@ -47,4 +47,26 @@ bool tlsr8258_radio_op_on_rx(struct tlsr8258_radio_op *op, bool is_ack,
 			     bool ack_pending, bool is_pending_response);
 int tlsr8258_radio_op_result_errno(const struct tlsr8258_radio_op *op);
 
+/* Immediate ACK frame without the check sequence. */
+#define TLSR8258_ACK_PSDU_LEN 3u
+
+/* The last ACK received. The receive interrupt writes it, valid last. */
+struct tlsr8258_ack_record {
+	volatile uint8_t seq;
+	volatile bool frame_pending;
+	volatile bool valid;
+};
+
+/*
+ * Wait for the ACK of the frame with sequence number seq and hand it to
+ * deliver(), once. wait() is called with step_us between the looks at the
+ * record.
+ *
+ * Returns the result of deliver(), or -ENOMSG without calling it when no such
+ * ACK is recorded within timeout_us.
+ */
+int tlsr8258_radio_op_ack_wait(const struct tlsr8258_ack_record *record, uint8_t seq,
+			       uint32_t timeout_us, uint32_t step_us, void (*wait)(uint32_t us),
+			       int (*deliver)(void *ctx, const uint8_t *psdu), void *ctx);
+
 #endif

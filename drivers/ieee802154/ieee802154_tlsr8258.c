@@ -89,7 +89,6 @@ LOG_MODULE_REGISTER(ieee802154_tlsr8258, CONFIG_IEEE802154_DRIVER_LOG_LEVEL);
 	((uint32_t)TLSR8258_ACK_TURNAROUND_US * (CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC / 1000000u))
 #define TLSR8258_ACK_REQUEST           BIT(5)
 #define TLSR8258_FRAME_PENDING         BIT(4)
-#define TLSR8258_ACK_FCF  0x02u
 #define TLSR8258_IEEE_ADDR_SIZE        8u
 #define TLSR8258_SHORT_ADDR_SIZE       2u
 #define TLSR8258_PAN_ID_SIZE           2u
@@ -279,25 +278,7 @@ static K_SEM_DEFINE(tlsr8258_rx_sem, 0, 1);
  */
 static uint16_t tlsr8258_channel_shadow = 11u;
 
-/*
- * Sequence number and Frame Pending bit of the last ACK received. The receive
- * interrupt writes them; ack_valid is written last and cleared by the reader's
- * caller through a newer sequence number, so a stale pair is never matched to
- * a different frame.
- */
-static volatile uint8_t tlsr8258_last_ack_seq;
-static volatile bool tlsr8258_last_ack_fp;
-static volatile bool tlsr8258_last_ack_valid;
-
-static bool tlsr8258_ack_frame_pending_get(uint8_t seq, bool *pending)
-{
-	if (!tlsr8258_last_ack_valid || (tlsr8258_last_ack_seq != seq)) {
-		return false;
-	}
-
-	*pending = tlsr8258_last_ack_fp;
-	return true;
-}
+static struct tlsr8258_ack_record tlsr8258_last_ack;
 
 static void tlsr8258_load_tbl(const struct tblcmdset *tbl, size_t len)
 {
@@ -943,10 +924,10 @@ static void tlsr8258_rx_capture_common(uint16_t irq_status, uint8_t *snapshot,
 
 	if (((payload[TLSR8258_FRAME_TYPE_OFFSET] & 0x07u) == 0x02u) &&
 	    (length >= TLSR8258_MIN_FRAME_LENGTH)) {
-		tlsr8258_last_ack_valid = false;
-		tlsr8258_last_ack_seq = payload[2];
-		tlsr8258_last_ack_fp = (payload[0] & TLSR8258_FRAME_PENDING) != 0u;
-		tlsr8258_last_ack_valid = true;
+		tlsr8258_last_ack.valid = false;
+		tlsr8258_last_ack.seq = payload[2];
+		tlsr8258_last_ack.frame_pending = (payload[0] & TLSR8258_FRAME_PENDING) != 0u;
+		tlsr8258_last_ack.valid = true;
 	}
 
 	uint32_t ack_prepared_at_cycles = 0u;
@@ -1490,7 +1471,8 @@ static enum ieee802154_hw_caps tlsr8258_get_capabilities(const struct device *de
 {
 	ARG_UNUSED(dev);
 
-	return IEEE802154_HW_FCS | IEEE802154_HW_FILTER | IEEE802154_HW_RX_TX_ACK;
+	return IEEE802154_HW_FCS | IEEE802154_HW_FILTER | IEEE802154_HW_TX_RX_ACK |
+	       IEEE802154_HW_RX_TX_ACK;
 }
 
 static int tlsr8258_cca(const struct device *dev)
@@ -1706,37 +1688,30 @@ static int tlsr8258_set_tx_payload_to(uint8_t *tx_buffer, const uint8_t *payload
 }
 
 /*
- * TX-done busy-poll bound for the synchronous assoc-poll. A 16-byte DataReq at
- * 250 kbps is ~0.7 ms on air; 3 ms is a generous ceiling before we give up.
+ * A frame occupies the air for its PSDU, the check sequence and the 6 octets of
+ * preamble, SFD and length, 32 us each. TX done is reported after that.
  */
-#define TLSR8258_SYNC_POLL_TX_DONE_TIMEOUT_US 3000u
-#define TLSR8258_SYNC_POLL_TX_DONE_STEP_US    20u
-#define TLSR8258_TX_DONE_POLL_STEP_US         200u
+#define TLSR8258_AIR_TIME_US(len) (((uint32_t)(len) + TLSR8258_FCS_LENGTH + 6u) * 32u)
+/* How much longer than the air time TX done is waited for. */
+#define TLSR8258_TX_DONE_MARGIN_US    2000u
+#define TLSR8258_TX_DONE_STEP_US      20u
+#define TLSR8258_TX_DONE_POLL_STEP_US 200u
 
 /*
- * Synchronous TX for frames that are followed by an immediate RX window
- * (beacon requests, ACK-requested data requests). With the RF CPU sources
- * masked, kick the frame, poll for TX done, re-arm the RX DMA buffer and
- * switch to RX without a state-machine reset or PLL reload, then unmask the
- * RF sources so the response is received by the ISR. This gives the same
- * TX-to-RX turnaround on every call, independent of when the TX-done
- * interrupt would have been taken.
+ * TX for frames that are followed by reception: a frame that requests an ACK,
+ * and a beacon request. The ACK starts 192 us after the frame, less than the
+ * TX-done interrupt takes to be served, so TX done is polled for and the radio
+ * is switched to RX right away, without a state-machine reset or PLL reload.
+ * The RF CPU sources are masked meanwhile and unmasked before return, so that
+ * the response is received by the interrupt.
  */
-static int tlsr8258_tx_sync_followup(struct tlsr8258_radio_data *radio, uint8_t tx_seq,
-				     bool expect_ack)
+static int tlsr8258_tx_turnaround(struct tlsr8258_radio_data *radio, uint8_t tx_seq,
+				  uint8_t len, bool expect_ack)
 {
 	uint32_t waited_us = 0u;
 	bool tx_done = false;
 	unsigned int key;
 
-	/*
-	 * Run the whole TX-to-RX turnaround with interrupts locked: the peer's
-	 * response follows its ACK within a few milliseconds, and any other
-	 * interrupt taken here delays the switch back to RX past it. The RF DMA
-	 * and ZB_RT sources are also masked so that no RX completion consumes
-	 * the buffer while this TX owns the RF state machine; they are unmasked
-	 * again by tlsr8258_rf_irq_reenable() below.
-	 */
 	key = irq_lock();
 	tlsr82xx_irq_mask_write(tlsr82xx_irq_mask_read() &
 				~(BIT(TLSR82XX_IRQ_DMA) | BIT(TLSR82XX_IRQ_ZB_RT)));
@@ -1766,13 +1741,21 @@ static int tlsr8258_tx_sync_followup(struct tlsr8258_radio_data *radio, uint8_t 
 	k_busy_wait(250);
 	tlsr8258_rf_tx_pkt(radio->tx_buffer);
 
-	while (waited_us < TLSR8258_SYNC_POLL_TX_DONE_TIMEOUT_US) {
+	/*
+	 * Other interrupts may run while the frame is on the air. They are
+	 * locked out before its end, so that none delays the switch to RX.
+	 */
+	irq_unlock(key);
+	k_busy_wait(TLSR8258_AIR_TIME_US(len));
+	key = irq_lock();
+
+	while (waited_us < TLSR8258_TX_DONE_MARGIN_US) {
 		if ((TLSR_REG16(0x0f20) & (RF_IRQ_TX | RF_IRQ_TX_DS)) != 0u) {
 			tx_done = true;
 			break;
 		}
-		k_busy_wait(TLSR8258_SYNC_POLL_TX_DONE_STEP_US);
-		waited_us += TLSR8258_SYNC_POLL_TX_DONE_STEP_US;
+		k_busy_wait(TLSR8258_TX_DONE_STEP_US);
+		waited_us += TLSR8258_TX_DONE_STEP_US;
 	}
 	/*
 	 * Clear RF TX and DMA3 completion before exposing the armed DMA2 buffer
@@ -1844,12 +1827,11 @@ static int tlsr8258_tx_frame(const struct device *dev, enum ieee802154_tx_mode m
 	expect_post_tx_followup =
 		tlsr8258_core_psdu_expects_post_tx_followup(frag->data, frag->len);
 	/*
-	 * Frames that need an immediate RX follow-up use a bounded hardware poll
-	 * and deterministic RX turnaround. The async completion path can wait
-	 * indefinitely when the RF TX-done interrupt remains latched.
+	 * Frames that are followed by reception need a deterministic turnaround,
+	 * which the interrupt-driven completion below does not give.
 	 */
-	if (expect_post_tx_followup) {
-		return tlsr8258_tx_sync_followup(radio, tx_seq, expect_ack);
+	if (expect_ack || expect_post_tx_followup) {
+		return tlsr8258_tx_turnaround(radio, tx_seq, frag->len, expect_ack);
 	}
 
 	/*
@@ -1978,45 +1960,42 @@ static int tlsr8258_tx_frame(const struct device *dev, enum ieee802154_tx_mode m
 }
 
 /*
- * The ACK of a frame sent on the synchronous path arrives after that path has
- * returned, and the receive interrupt records it. Wait for it, as the ACK of
- * the other frames is waited for, and hand its Frame Pending bit to the L2.
+ * The ACK ends 544 us after the frame, macAckWaitDuration is 864 us. The
+ * kernel tick is too coarse for such a timeout, so the record is polled.
  */
 #define TLSR8258_ACK_WAIT_US      1500u
 #define TLSR8258_ACK_WAIT_STEP_US 20u
 
-static void tlsr8258_ack_report(struct tlsr8258_radio_data *radio, uint8_t seq)
+/* Hand a received ACK to the L2. */
+static int tlsr8258_ack_deliver(void *ctx, const uint8_t *psdu)
 {
-	uint8_t psdu[3] = {TLSR8258_ACK_FCF, 0u, seq};
+	struct tlsr8258_radio_data *radio = ctx;
 	struct net_pkt *pkt;
-	bool pending = false;
-	uint32_t waited_us = 0u;
+	int ret;
 
-	while (!tlsr8258_ack_frame_pending_get(seq, &pending)) {
-		if (waited_us >= TLSR8258_ACK_WAIT_US) {
-			return;
-		}
-		k_busy_wait(TLSR8258_ACK_WAIT_STEP_US);
-		waited_us += TLSR8258_ACK_WAIT_STEP_US;
-	}
-
+	/* Without an interface there is no L2 to tell. */
 	if (radio->iface == NULL) {
-		return;
+		return 0;
 	}
 
-	if (pending) {
-		psdu[0] |= TLSR8258_FRAME_PENDING;
-	}
-
-	pkt = net_pkt_rx_alloc_with_buffer(radio->iface, sizeof(psdu), NET_AF_UNSPEC, 0, K_NO_WAIT);
+	pkt = net_pkt_rx_alloc_with_buffer(radio->iface, TLSR8258_ACK_PSDU_LEN, NET_AF_UNSPEC, 0,
+					   K_NO_WAIT);
 	if (pkt == NULL) {
-		return;
+		return -ENOMEM;
 	}
 
-	if (net_pkt_write(pkt, psdu, sizeof(psdu)) == 0) {
+	ret = net_pkt_write(pkt, psdu, TLSR8258_ACK_PSDU_LEN);
+	if (ret == 0) {
 		(void)ieee802154_handle_ack(radio->iface, pkt);
 	}
 	net_pkt_unref(pkt);
+
+	return ret;
+}
+
+static void tlsr8258_ack_delay(uint32_t us)
+{
+	k_busy_wait(us);
 }
 
 static int tlsr8258_tx(const struct device *dev, enum ieee802154_tx_mode mode, struct net_pkt *pkt,
@@ -2025,19 +2004,20 @@ static int tlsr8258_tx(const struct device *dev, enum ieee802154_tx_mode mode, s
 	struct tlsr8258_radio_data *radio = dev->data;
 	bool expect_ack = (frag != NULL) && (frag->len >= 3u) &&
 			  tlsr8258_ack_requested(frag->data, frag->len);
-	uint8_t seq = expect_ack ? frag->data[2] : 0u;
 	int ret;
 
 	if (expect_ack) {
-		tlsr8258_last_ack_valid = false;
+		tlsr8258_last_ack.valid = false;
 	}
 
 	ret = tlsr8258_tx_frame(dev, mode, pkt, frag);
-	if ((ret == 0) && expect_ack) {
-		tlsr8258_ack_report(radio, seq);
+	if ((ret != 0) || !expect_ack) {
+		return ret;
 	}
 
-	return ret;
+	return tlsr8258_radio_op_ack_wait(&tlsr8258_last_ack, frag->data[2], TLSR8258_ACK_WAIT_US,
+					  TLSR8258_ACK_WAIT_STEP_US, tlsr8258_ack_delay,
+					  tlsr8258_ack_deliver, radio);
 }
 
 static int tlsr8258_ed_scan(const struct device *dev, uint16_t duration,

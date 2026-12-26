@@ -46,8 +46,8 @@ config IEEE802154_TLSR8258_TX_DONE_POLL_US
 	help
 	  Time in microseconds to keep polling the RF TX status after the TX
 	  wait timed out without a TX-done interrupt. Zero reports the timeout
-	  immediately. A completion found this way is reported as success only
-	  for frames that do not request an ACK.
+	  immediately. Frames that request an ACK do not use the interrupt and
+	  are not affected.
 
 config IEEE802154_TLSR8258_CCA_RSSI_THRESHOLD
 	int "TLSR8258 CCA RSSI threshold in dBm"
