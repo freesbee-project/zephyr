@@ -32,6 +32,8 @@
 #define TLSR8258_REG_MSPI_CTRL TLSR8258_REG8(0x0080000du)
 #define TLSR8258_REG_MSPI_MODE TLSR8258_REG8(0x0080000fu)
 #define TLSR82XX_REG_TMR_STA   TLSR8258_REG8(0x00800623u)
+/* reg_tmr_ctrl bits 16..23; WD_EN is bit 23 of the 24-bit register. */
+#define TLSR8258_REG_TMR_CTRL_HI TLSR8258_REG8(0x00800622u)
 #define TLSR8258_REG_ANA_ADDR TLSR8258_REG8(0x008000b8u)
 #define TLSR8258_REG_ANA_DATA TLSR8258_REG8(0x008000b9u)
 #define TLSR8258_REG_ANA_CTRL TLSR8258_REG8(0x008000bau)
@@ -45,6 +47,7 @@
 #define TLSR8258_FLD_ANA_RW   BIT(5)
 #define TLSR8258_FLD_ANA_CYC0 BIT(6)
 #define TLSR8258_FLD_TMR_STA_WD BIT(3)
+#define TLSR8258_FLD_TMR_WD_EN_HI BIT(7)
 #define TLSR8258_SYS_TICKS_PER_US 16u
 #define TLSR8258_MSPI_WAIT_MAX_SPINS 1000000u
 /* Bytes read per interrupt-masked transaction. */
@@ -142,6 +145,14 @@ static ALWAYS_INLINE void tlsr8258_flash_irq_restore(uint8_t key)
 
 static ALWAYS_INLINE void tlsr8258_watchdog_clear(void)
 {
+	/*
+	 * The watchdog counts against the Timer2 tick, and feeding it zeroes that tick.
+	 * With the watchdog off (the SoC default) the feed would only corrupt Timer2,
+	 * which other drivers use as a pulse counter.
+	 */
+	if ((TLSR8258_REG_TMR_CTRL_HI & TLSR8258_FLD_TMR_WD_EN_HI) == 0u) {
+		return;
+	}
 	/* reg_tmr_sta is write-one-to-clear: touch only the watchdog bit. */
 	TLSR82XX_REG_TMR_STA = TLSR8258_FLD_TMR_STA_WD;
 }
