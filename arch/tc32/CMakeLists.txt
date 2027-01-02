@@ -3,8 +3,11 @@
 
 set_property(GLOBAL PROPERTY PROPERTY_OUTPUT_FORMAT "elf32-littletc32")
 
-zephyr_compile_options(-mcpu=tc32)
-zephyr_ld_options(-mcpu=tc32)
+# a tc32 gcc has one CPU and no -mcpu
+if(TOOLCHAIN_VARIANT_COMPILER STREQUAL "llvm")
+  zephyr_compile_options(-mcpu=tc32)
+  zephyr_ld_options(-mcpu=tc32)
+endif()
 
 add_subdirectory(core)
 zephyr_include_directories(include)
